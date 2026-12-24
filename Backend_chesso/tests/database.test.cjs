@@ -65,9 +65,40 @@ test('PostgreSQL write failure rolls back, releases the client and cannot return
   assert.deepEqual(pool.releases, [1, 2]);
 });
 
+test('guest checkout only queries the matching submission and persists it before returning', async () => {
+  const pool = fakePool();
+  const database = new PostgresDatabase('', pool);
+  const id = 'synthetic-qa-submission';
+  const result = await database.checkout(id, db => {
+    assert.deepEqual(db, { orders: [] });
+    db.orders.push({ id: 'test-order', submissionId: id });
+    return 'saved';
+  });
+  assert.equal(result, 'saved');
+  const calls = pool.statements.filter(item => item.id === 2);
+  const reads = calls.filter(item => item.text.startsWith('SELECT payload'));
+  assert.equal(reads.length, 1);
+  assert.match(reads[0].text, /submissionId.*\$1/);
+  assert.deepEqual(reads[0].values, [id]);
+  assert.equal(calls.at(-1).text, 'COMMIT');
+});
+
 test('Vercel without DATABASE_URL cannot silently fall back to a local file', () => {
   const env = { ...process.env, VERCEL: '1' };
   delete env.DATABASE_URL;
   const child = spawnSync(process.execPath, ['-e', `try { require('./Backend_chesso/database').getDatabase(); process.exit(1); } catch (error) { if (error.status !== 503) process.exit(2); }`], { cwd: path.resolve(__dirname, '../..'), env });
+  assert.equal(child.status, 0);
+});
+
+test('website checkout requires PostgreSQL even when local storage is available', () => {
+  const env = { ...process.env };
+  delete env.DATABASE_URL;
+  delete env.VERCEL;
+  const child = spawnSync(process.execPath, ['-e', `
+    const { getDatabase, JsonDatabase } = require('./Backend_chesso/database');
+    if (!(getDatabase() instanceof JsonDatabase)) process.exit(1);
+    try { getDatabase({ requirePostgres: true }); process.exit(2); }
+    catch (error) { if (error.status !== 503) process.exit(3); }
+  `], { cwd: path.resolve(__dirname, '../..'), env });
   assert.equal(child.status, 0);
 });

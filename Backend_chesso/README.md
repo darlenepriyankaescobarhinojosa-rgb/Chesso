@@ -1,13 +1,11 @@
 # CHEESO: servidor y checkout
 
-Desde la ra?z del proyecto ejecuta `npm install`, `npm start` y abre **http://localhost:3000**. Tambi?n puedes ejecutar `npm start` desde esta carpeta para el modo local sin variables de `.env.local`.
+Desde la raíz ejecuta `npm install`, `npm start` y abre **http://localhost:3000**. Configura una conexión PostgreSQL de desarrollo en `.env.local` con `DATABASE_URL`.
 
-El checkout utiliza `POST /api/checkout-orders`. Permite comprar como invitado y valida nombre, celular peruano, correo, direcci?n/ubigeo, cantidades y pago contraentrega. La compra directa acepta ?nicamente el molde de 1 kg a S/ 20. El molde grande se coordina por WhatsApp. No calcula costos de env?o ni recoge geolocalizaci?n.
+El sitio utiliza `POST /api/checkout-orders` para registrar pedidos y cotizaciones como invitado. Solicita nombre, celular peruano y distrito. El correo es opcional en la API. El servidor calcula S/ 21 por kg para compra unitaria y S/ 18 por kg para compra mayorista sin mínimo. El molde grande se guarda como cotización con peso e importe final pendientes.
 
-Con `DATABASE_URL`, guarda los datos en PostgreSQL/Neon mediante transacciones. Sin esta variable, solamente en desarrollo local, utiliza `data/db.json`. En Vercel la conexi?n es obligatoria. El pedido se confirma al cliente despu?s de guardar los datos; los reintentos no duplican pedidos.
+El registro guarda los datos del cliente junto con la solicitud en PostgreSQL. La respuesta pública entrega el código y el estado pendiente de coordinación. Tras recibir esa respuesta el navegador habilita WhatsApp con el código. Repetir un envío con el mismo identificador recupera la solicitud guardada.
 
-Se conservan los endpoints de autenticaci?n, carrito y pedidos. Login y registro utilizan el backend y contrase?as derivadas con PBKDF2; el navegador conserva ?nicamente la sesi?n. El carrito visible mantiene su almacenamiento local y el contador del navbar.
+Los endpoints de autenticación, carrito y pedidos de cuenta siguen disponibles. El archivo local `data/db.json` continúa disponible para las API de desarrollo que no requieren PostgreSQL. El checkout de invitado necesita PostgreSQL también en local.
 
-Para publicar e importar la base existente consulta [DEPLOYMENT.md](../DEPLOYMENT.md). La configuraci?n de redes y fotograf?as no cambia.
-
-Validaci?n: `npm test` desde la ra?z o esta carpeta. Las pruebas usan datos temporales y no modifican pedidos reales. `CHEESO_DB_PATH` selecciona otra ruta local; `PORT` cambia el puerto de desarrollo.
+Consulta [DEPLOYMENT.md](../DEPLOYMENT.md) para la configuración de Vercel y la importación de datos. Ejecuta `npm test` desde la raíz para probar la API con datos temporales. `PORT` permite cambiar el puerto de desarrollo.

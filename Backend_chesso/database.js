@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 const empty = () => ({ users: [], sessions: {}, carts: {}, orders: [] });
 const schema = `
@@ -9,6 +10,10 @@ const schema = `
   CREATE TABLE IF NOT EXISTS cheeso_carts (user_id text PRIMARY KEY REFERENCES cheeso_users(id), items jsonb NOT NULL);
   CREATE TABLE IF NOT EXISTS cheeso_orders (id text PRIMARY KEY, payload jsonb NOT NULL);
   CREATE UNIQUE INDEX IF NOT EXISTS cheeso_orders_submission ON cheeso_orders ((payload->>'submissionId'));
+  CREATE TABLE IF NOT EXISTS cheeso_request_limits (
+    bucket text PRIMARY KEY, expires_at bigint NOT NULL, requests integer NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS cheeso_request_limits_expiry ON cheeso_request_limits (expires_at);
 `;
 
 class JsonDatabase {
@@ -38,14 +43,14 @@ class PostgresDatabase {
   constructor(connectionString, pool) {
     this.pool = pool || new (require('pg').Pool)({
       connectionString, max: 1, idleTimeoutMillis: 1000,
-      connectionTimeoutMillis: 10000, allowExitOnIdle: true
+      connectionTimeoutMillis: 5000, query_timeout: 12000, allowExitOnIdle: true
     });
     this.pool.on('error', () => console.error('CHEESO: conexión inactiva a PostgreSQL interrumpida.'));
     this.ready = null;
   }
   initialize() {
     if (!this.ready) this.ready = (async () => {
-      const client = await this.pool.connect();
+      const client = await this.connect();
       try {
         await client.query('BEGIN');
         await client.query("SET LOCAL statement_timeout = '15000ms'");
@@ -59,13 +64,71 @@ class PostgresDatabase {
     })().catch(error => { this.ready = null; throw error; });
     return this.ready;
   }
-  async transaction(operation) {
+  async connect() {
+    try { return await this.pool.connect(); }
+    catch (cause) { throw Object.assign(new Error('PostgreSQL no disponible.', { cause }), { status: 503 }); }
+  }
+
+  async ping() {
+    const client = await this.connect();
+    try { await client.query('SELECT 1'); }
+    finally { client.release(); }
+  }
+
+  async countRequests(scope, ip, minutes) {
     await this.initialize();
-    const client = await this.pool.connect();
+    const windowMs = minutes * 60_000;
+    const now = Date.now();
+    const expiresAt = (Math.floor(now / windowMs) + 1) * windowMs;
+    const bucket = createHash('sha256').update(JSON.stringify([scope, ip, expiresAt])).digest('hex');
+    const client = await this.connect();
+    try {
+      await client.query('DELETE FROM cheeso_request_limits WHERE expires_at <= $1', [now]);
+      const result = await client.query(
+        `INSERT INTO cheeso_request_limits (bucket, expires_at, requests) VALUES ($1, $2, 1)
+         ON CONFLICT (bucket) DO UPDATE SET requests = LEAST(cheeso_request_limits.requests + 1, 1000)
+         RETURNING requests`,
+        [bucket, expiresAt]
+      );
+      return result.rows[0].requests;
+    } finally {
+      client.release();
+    }
+  }
+
+  async checkout(submissionId, operation) {
+    return this.withTransaction(async client => {
+      const id = typeof submissionId === 'string' ? submissionId.trim() : '';
+      const existing = await client.query("SELECT payload FROM cheeso_orders WHERE payload->>'submissionId' = $1", [id]);
+      const orders = existing.rows.map(row => row.payload);
+      const previousCount = orders.length;
+      const result = await operation({ orders });
+      if (orders.length > previousCount) {
+        const order = orders.at(-1);
+        await client.query('INSERT INTO cheeso_orders (id, payload) VALUES ($1, $2::jsonb)', [order.id, JSON.stringify(order)]);
+      }
+      return result;
+    });
+  }
+
+  async withTransaction(operation) {
+    await this.initialize();
+    const client = await this.connect();
     try {
       await client.query('BEGIN');
       await client.query("SET LOCAL statement_timeout = '15000ms'");
       await client.query('SELECT pg_advisory_xact_lock(1128813391)');
+      const result = await operation(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async transaction(operation) {
+    return this.withTransaction(async client => {
       const users = await client.query('SELECT payload FROM cheeso_users ORDER BY id');
       const sessions = await client.query('SELECT token, user_id FROM cheeso_sessions');
       const carts = await client.query('SELECT user_id, items FROM cheeso_carts');
@@ -97,26 +160,22 @@ class PostgresDatabase {
       for (const token of Object.keys(before.sessions)) {
         if (!Object.hasOwn(db.sessions, token)) await client.query('DELETE FROM cheeso_sessions WHERE token = $1', [token]);
       }
-      await client.query('COMMIT');
       return result;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally { client.release(); }
+    });
   }
   close() { return this.pool.end(); }
 }
 
 let database;
-function getDatabase() {
+function getDatabase({ requirePostgres = false } = {}) {
+  if (!process.env.DATABASE_URL && (requirePostgres || process.env.VERCEL)) {
+    const error = new Error('El registro de pedidos no está disponible en este momento. Intenta nuevamente.');
+    error.status = 503;
+    throw error;
+  }
   if (database) return database;
   if (process.env.DATABASE_URL) database = new PostgresDatabase(process.env.DATABASE_URL);
   else {
-    if (process.env.VERCEL) {
-      const error = new Error('Configura DATABASE_URL de Neon antes de recibir pedidos.');
-      error.status = 503;
-      throw error;
-    }
     database = new JsonDatabase(process.env.CHEESO_DB_PATH ? path.resolve(process.env.CHEESO_DB_PATH) : path.join(__dirname, 'data', 'db.json'));
   }
   return database;
