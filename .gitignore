@@ -5,6 +5,15 @@ node_modules/
 !.env.example
 Backend_chesso/data/
 *.tmp
+*.bak
+*.backup
+*.dump
+*.sqlite*
+*.db
+/ARBOL_DOCME.txt
+/INVENTARIO_DOCME.md
+/REPORTE_QUESOS.md
+/REPORTE_AUDITORIA_CHEESO.md
 /*.png
 *.log
 coverage/

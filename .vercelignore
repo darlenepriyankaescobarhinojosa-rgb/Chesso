@@ -1,5 +1,14 @@
 .git/
 .env*
+node_modules/
+*.bak
+*.backup
+*.dump
+*.sqlite*
+*.db
+ARBOL_DOCME.txt
+INVENTARIO_DOCME.md
+REPORTE_*.md
 Backend_chesso/data/
 Backend_chesso/tests/
 /*.png
